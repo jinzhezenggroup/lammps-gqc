@@ -1,0 +1,11 @@
+build/
+build-*/
+CMakeFiles/
+CMakeCache.txt
+*.o
+*.a
+*.so
+*.so.*
+__pycache__/
+*.pyc
+.DS_Store
