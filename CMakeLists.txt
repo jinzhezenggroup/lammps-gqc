@@ -25,6 +25,7 @@ endif()
 
 # Standalone C++ adapter library (does not require LAMMPS headers).
 add_library(lammps_gqc_adapter STATIC
+  src/bse_basis_loader.cpp
   src/gqc_adapter.cpp)
 set_target_properties(lammps_gqc_adapter PROPERTIES
   POSITION_INDEPENDENT_CODE ON

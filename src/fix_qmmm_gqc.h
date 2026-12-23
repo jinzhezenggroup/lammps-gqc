@@ -81,6 +81,7 @@ class FixQMMMGQC final : public Fix {
   std::string basis_name_;
   std::string aux_basis_name_;
   std::string df_mode_name_;
+  std::string precision_name_;
   std::string repr_name_;
   std::string backend_name_;
   int device_id_;
@@ -89,6 +90,8 @@ class FixQMMMGQC final : public Fix {
   int maxiter_;
   double energy_tol_;
   double density_tol_;
+  std::uint64_t df_memory_mb_;
+  std::uint64_t dispersion_budget_mb_;
   double cutoff_;
   int periodic_mode_;  // -1=auto, 0=no, 1=yes
   bool periodic_active_;

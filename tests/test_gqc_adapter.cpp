@@ -3,7 +3,103 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <string>
+
+namespace {
+
+// Minimal MolSSI BSE v0.1 JSON containing STO-3G for H (s shell) and O (s + combined SP shell).
+const char* kTestBseSto3gJson = R"JSON(
+{
+  "molssi_bse_schema": { "schema_type": "complete", "schema_version": "0.1" },
+  "name": "sto-3g-test",
+  "elements": {
+    "1": {
+      "electron_shells": [
+        {
+          "function_type": "gto",
+          "angular_momentum": [0],
+          "exponents": ["3.425250914", "0.6239137298", "0.1688554040"],
+          "coefficients": [["0.1543289673", "0.5353281423", "0.4446345422"]]
+        }
+      ]
+    },
+    "8": {
+      "electron_shells": [
+        {
+          "function_type": "gto",
+          "angular_momentum": [0],
+          "exponents": ["130.7093214", "23.80886605", "6.443608313"],
+          "coefficients": [["0.1543289673", "0.5353281423", "0.4446345422"]]
+        },
+        {
+          "function_type": "gto",
+          "angular_momentum": [0, 1],
+          "exponents": ["5.033151319", "1.169596125", "0.3803889600"],
+          "coefficients": [
+            ["-0.09996722919", "0.3995128261", "0.7001154689"],
+            ["0.1559162750", "0.6076837186", "0.3919573931"]
+          ]
+        }
+      ]
+    }
+  }
+}
+)JSON";
+
+int test_bse_json_basis(const lammps_gqc::QmmmCalculationInput& in) {
+  const auto tmp_path =
+      std::filesystem::temp_directory_path() / "lammps_gqc_test_sto3g_bse.json";
+  {
+    std::ofstream ofs(tmp_path);
+    ofs << kTestBseSto3gJson;
+  }
+
+  // Compare custom MolSSI BSE JSON basis against built-in sto-3g.
+  lammps_gqc::AdapterConfig cfg_bse;
+  cfg_bse.method = "pbe";
+  cfg_bse.basis = tmp_path.string();
+  cfg_bse.precision = lammps_gqc::PrecisionKind::Fp64;
+  cfg_bse.representation = lammps_gqc::BasisRepr::Spherical;
+  cfg_bse.backend = lammps_gqc::BackendKind::Cpu;
+  cfg_bse.energy_tolerance = 1e-11;
+  cfg_bse.density_tolerance = 1e-10;
+
+  lammps_gqc::GqcAdapter adapter_bse(cfg_bse);
+  const auto out_bse = adapter_bse.calculate(in);
+
+  lammps_gqc::AdapterConfig cfg_ref = cfg_bse;
+  cfg_ref.basis = "sto-3g";
+  lammps_gqc::GqcAdapter adapter_ref(cfg_ref);
+  const auto out_ref = adapter_ref.calculate(in);
+
+  std::error_code ec;
+  std::filesystem::remove(tmp_path, ec);
+
+  const double dE = std::abs(out_bse.energy_hartree - out_ref.energy_hartree);
+  double max_dF = 0.0;
+  for (std::size_t k = 0; k < out_bse.qm_gradient_hartree_bohr.size(); ++k) {
+    max_dF = std::max(
+        max_dF, std::abs(out_bse.qm_gradient_hartree_bohr[k] - out_ref.qm_gradient_hartree_bohr[k]));
+  }
+  for (std::size_t k = 0; k < out_bse.mm_gradient_hartree_bohr.size(); ++k) {
+    max_dF = std::max(
+        max_dF, std::abs(out_bse.mm_gradient_hartree_bohr[k] - out_ref.mm_gradient_hartree_bohr[k]));
+  }
+
+  std::printf("[PASS] GqcAdapter BSE JSON (SP shell) vs builtin sto-3g: "
+              "dE=%.3e max_dG=%.3e\n",
+              dE, max_dF);
+  if (!out_bse.converged || dE > 1e-9 || max_dF > 1e-8) {
+    std::cerr << "FAIL: BSE JSON basis mismatch against built-in sto-3g\n";
+    return 1;
+  }
+  return 0;
+}
+
+}  // namespace
 
 int main() {
   std::cout << lammps_gqc::GqcAdapter::library_info() << "\n";
@@ -70,5 +166,5 @@ int main() {
     std::cerr << "FAIL: GqcAdapter FD mismatch\n";
     return 1;
   }
-  return 0;
+  return test_bse_json_basis(in);
 }

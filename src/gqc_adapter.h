@@ -15,11 +15,14 @@ enum class BasisRepr { Spherical, Cartesian };
 
 enum class DensityFittingKind { None, Cpu, Cuda, Auto };
 
+enum class PrecisionKind { Fp64, Auto };
+
 struct AdapterConfig {
   std::string method{"pbe"};
   std::string basis{"def2-svp"};
   std::string aux_basis{};
   DensityFittingKind df_mode{DensityFittingKind::None};
+  PrecisionKind precision{PrecisionKind::Fp64};
   BasisRepr representation{BasisRepr::Spherical};
   BackendKind backend{BackendKind::Cpu};
   int device_id{0};
@@ -31,6 +34,7 @@ struct AdapterConfig {
   double density_tolerance{1.0e-8};
   double screening_tolerance{0.0};
   double df_relative_threshold{1.0e-10};
+  std::uint64_t df_memory_budget_bytes{0};
   std::uint64_t dispersion_budget_bytes{256ULL << 20};
 };
 

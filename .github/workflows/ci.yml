@@ -1,0 +1,105 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  cpu-qualification:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout lammps-gqc
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build ccache pkg-config \
+            libopenmpi-dev openmpi-bin \
+            libopenblas-dev liblapack-dev \
+            python3 python3-numpy
+
+      - name: Checkout GenerativeQC (master)
+        uses: actions/checkout@v4
+        with:
+          repository: jinzhezenggroup/generativeqc
+          ref: master
+          path: deps/generativeqc
+
+      - name: Checkout LAMMPS (stable)
+        uses: actions/checkout@v4
+        with:
+          repository: lammps/lammps
+          ref: stable
+          path: deps/lammps
+
+      - name: Cache ccache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ccache
+          key: ccache-lammps-gqc-${{ runner.os }}-${{ hashFiles('CMakeLists.txt', 'src/**') }}
+          restore-keys: |
+            ccache-lammps-gqc-${{ runner.os }}-
+
+      - name: Build GenerativeQC (CPU)
+        run: |
+          cmake -S deps/generativeqc -B build-gqc -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DGENERATIVEQC_ENABLE_CUDA=OFF \
+            -DGENERATIVEQC_BUILD_TESTS=OFF \
+            -DGENERATIVEQC_BUILD_CLI=OFF \
+            -DGENERATIVEQC_ENABLE_HOST_KS_HESSIAN=OFF
+          cmake --build build-gqc --target generativeqc
+
+      - name: Build LAMMPS (KSPACE + MOLECULE + PLUGIN)
+        run: |
+          cmake -S deps/lammps/cmake -B build-lammps -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DBUILD_MPI=ON \
+            -DPKG_KSPACE=ON \
+            -DPKG_MOLECULE=ON \
+            -DPKG_PLUGIN=ON \
+            -DFFT=KISS
+          cmake --build build-lammps --target lmp
+
+      - name: Build lammps-gqc
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DLAMMPS_SOURCE_DIR="${{ github.workspace }}/deps/lammps/src" \
+            -DGENERATIVEQC_INCLUDE_DIR="${{ github.workspace }}/deps/generativeqc/include" \
+            -DGENERATIVEQC_LIBRARY="${{ github.workspace }}/build-gqc/libgenerativeqc.so"
+          cmake --build build
+
+      - name: Run C++ adapter unit tests
+        run: |
+          ctest --test-dir build --output-on-failure
+
+      - name: Run LAMMPS core qualification suite
+        run: |
+          python3 tests/test_lammps_gqc.py \
+            --lmp "${{ github.workspace }}/build-lammps/lmp" \
+            --plugin "${{ github.workspace }}/build/gqcplugin.so" \
+            --backend cpu
+
+      - name: Run LAMMPS extended qualification suite
+        run: |
+          OMPI_ALLOW_RUN_AS_ROOT=1 OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1 \
+          python3 tests/test_lammps_gqc_extended.py \
+            --lmp "${{ github.workspace }}/build-lammps/lmp" \
+            --plugin "${{ github.workspace }}/build/gqcplugin.so" \
+            --backend cpu

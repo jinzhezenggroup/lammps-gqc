@@ -3,11 +3,13 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
+#include "bse_basis_loader.h"
 #include "generativeqc/generativeqc.h"
 
 namespace lammps_gqc {
@@ -86,10 +88,18 @@ std::string format_error(const char* what, generativeqc_status status, generativ
 struct GqcAdapter::Impl {
   AdapterConfig config;
   ResolvedMethod resolved;
+  std::optional<BseBasisSet> custom_basis;
+  std::optional<BseBasisSet> custom_aux_basis;
   generativeqc_context* ctx{nullptr};
 
   explicit Impl(const AdapterConfig& cfg)
       : config(cfg), resolved(resolve_method(cfg.method, cfg.multiplicity)) {
+    if (is_bse_basis_path(cfg.basis)) {
+      custom_basis = BseBasisSet::load_file(cfg.basis);
+    }
+    if (is_bse_basis_path(cfg.aux_basis)) {
+      custom_aux_basis = BseBasisSet::load_file(cfg.aux_basis);
+    }
     generativeqc_context_descriptor cdesc{};
     cdesc.struct_size = sizeof(cdesc);
     cdesc.abi_version = GENERATIVEQC_ABI_VERSION;
@@ -167,12 +177,27 @@ QmmmCalculationOutput GqcAdapter::calculate(const QmmmCalculationInput& input) {
   } guard{&calc, &aux_sys, &sys};
 
   const std::string basis_lower = to_lower(impl_->config.basis);
-  const bool use_bound_basis = impl_->resolved.is_named_ks &&
+  const bool use_bound_basis = !impl_->custom_basis.has_value() && impl_->resolved.is_named_ks &&
                                (basis_lower.empty() || basis_lower == "auto" ||
                                 basis_lower == "bound" || basis_lower == "default");
 
   generativeqc_status status = GENERATIVEQC_STATUS_SUCCESS;
-  if (use_bound_basis) {
+  if (impl_->custom_basis.has_value()) {
+    generativeqc_system_descriptor sdesc{};
+    sdesc.struct_size = sizeof(sdesc);
+    sdesc.abi_version = GENERATIVEQC_ABI_VERSION;
+    sdesc.atoms = atoms.data();
+    sdesc.atom_count = static_cast<uint32_t>(atoms.size());
+    sdesc.basis_representation = repr;
+    sdesc.charge = impl_->config.charge;
+    sdesc.multiplicity = impl_->config.multiplicity;
+    const auto tpl = impl_->custom_basis->build_template(input.qm_atomic_numbers);
+    const auto tdesc = tpl.descriptor();
+    status = generativeqc_system_create_basis_template_v1(impl_->ctx, &sdesc, &tdesc, &sys);
+    if (status != GENERATIVEQC_STATUS_SUCCESS || !sys) {
+      throw std::runtime_error(format_error("system_create_basis_template_v1", status, impl_->ctx));
+    }
+  } else if (use_bound_basis) {
     generativeqc_system_descriptor sdesc{};
     sdesc.struct_size = sizeof(sdesc);
     sdesc.abi_version = GENERATIVEQC_ABI_VERSION;
@@ -218,16 +243,38 @@ QmmmCalculationOutput GqcAdapter::calculate(const QmmmCalculationInput& input) {
   }
 
   if (!impl_->config.aux_basis.empty()) {
-    generativeqc_builtin_basis_descriptor_v1 adesc = bdesc;
-    adesc.name = impl_->config.aux_basis.c_str();
-    adesc.name_count = impl_->config.aux_basis.size();
-    if (impl_->config.backend == BackendKind::Cuda &&
+    const bool use_cuda_aux_role =
+        impl_->config.backend == BackendKind::Cuda &&
         (impl_->config.df_mode == DensityFittingKind::Cuda ||
-         impl_->config.df_mode == DensityFittingKind::Auto)) {
-      status = generativeqc_system_create_builtin_auxiliary_v1(
-          impl_->ctx, &adesc, GENERATIVEQC_AUXILIARY_ROLE_SCF, &aux_sys);
+         impl_->config.df_mode == DensityFittingKind::Auto);
+    if (impl_->custom_aux_basis.has_value()) {
+      generativeqc_system_descriptor asdesc{};
+      asdesc.struct_size = sizeof(asdesc);
+      asdesc.abi_version = GENERATIVEQC_ABI_VERSION;
+      asdesc.atoms = atoms.data();
+      asdesc.atom_count = static_cast<uint32_t>(atoms.size());
+      asdesc.basis_representation = repr;
+      asdesc.charge = impl_->config.charge;
+      asdesc.multiplicity = impl_->config.multiplicity;
+      const auto atpl = impl_->custom_aux_basis->build_template(input.qm_atomic_numbers);
+      const auto atdesc = atpl.descriptor();
+      if (use_cuda_aux_role) {
+        status = generativeqc_system_create_basis_template_auxiliary_v1(
+            impl_->ctx, &asdesc, &atdesc, GENERATIVEQC_AUXILIARY_ROLE_SCF, &aux_sys);
+      } else {
+        status =
+            generativeqc_system_create_basis_template_v1(impl_->ctx, &asdesc, &atdesc, &aux_sys);
+      }
     } else {
-      status = generativeqc_system_create_builtin_basis_v1(impl_->ctx, &adesc, &aux_sys);
+      generativeqc_builtin_basis_descriptor_v1 adesc = bdesc;
+      adesc.name = impl_->config.aux_basis.c_str();
+      adesc.name_count = impl_->config.aux_basis.size();
+      if (use_cuda_aux_role) {
+        status = generativeqc_system_create_builtin_auxiliary_v1(
+            impl_->ctx, &adesc, GENERATIVEQC_AUXILIARY_ROLE_SCF, &aux_sys);
+      } else {
+        status = generativeqc_system_create_builtin_basis_v1(impl_->ctx, &adesc, &aux_sys);
+      }
     }
     if (status != GENERATIVEQC_STATUS_SUCCESS || !aux_sys) {
       throw std::runtime_error(format_error("auxiliary basis creation", status, impl_->ctx));
@@ -243,7 +290,10 @@ QmmmCalculationOutput GqcAdapter::calculate(const QmmmCalculationInput& input) {
   mdesc.energy_tolerance = impl_->config.energy_tolerance;
   mdesc.density_tolerance = impl_->config.density_tolerance;
   mdesc.screening_tolerance = impl_->config.screening_tolerance;
-  mdesc.precision_mode = GENERATIVEQC_PRECISION_FP64;
+  mdesc.density_fitting_memory_budget_bytes = impl_->config.df_memory_budget_bytes;
+  mdesc.precision_mode = (impl_->config.precision == PrecisionKind::Auto)
+                             ? GENERATIVEQC_PRECISION_AUTO
+                             : GENERATIVEQC_PRECISION_FP64;
   if (aux_sys) {
     mdesc.density_fitting_auxiliary_basis = aux_sys;
     mdesc.density_fitting_relative_threshold = impl_->config.df_relative_threshold;

@@ -10,6 +10,8 @@ Standalone LAMMPS dynamic plugin coupling **LAMMPS** with **GenerativeQC** for e
   - Covalent QM/MM link atoms (`link <qm_id> <mm_id>`, `link_auto`, `link_distance`, `link_scale`, `link_element`) with exact analytic Jacobian force projection onto QM boundary and MM host atoms
   - TIP4P / TIP4P-Ew virtual site (`M`) force redistribution onto `(O, H1, H2)`
   - Bound-basis composite named KS functionals via `basis auto` (e.g., `method r2scan-3c basis auto`)
+  - Custom MolSSI Basis Set Exchange (BSE) v0.1 JSON orbital and auxiliary basis/ECP files via `basis /path/to/basis.json` and `aux /path/to/aux.json`
+  - Configurable floating-point precision policy (`precision <fp64|auto>`), density-fitting memory budget (`df_memory_mb <MB>`), and dispersion memory budget (`dispersion_budget_mb <MB>`)
   - Both `units real` (kcal/mol, Å, fs) and `units metal` (eV, Å, ps — native DeepMD-kit / DPRc units)
   - CPU and CUDA GenerativeQC backends, with optional density-fitting auxiliary basis (`aux <basis> df <none|cpu|cuda|auto>`), MPI multi-rank decomposition, energy minimization, and trajectory `rerun`
 - `kspace_style pppm/gqc` and `pppm/tip4p/gqc`: PPPM KSpace styles with source/sensor group potential projection and virtual link-atom charge/field coupling.
