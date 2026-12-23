@@ -243,10 +243,16 @@ QmmmCalculationOutput GqcAdapter::calculate(const QmmmCalculationInput& input) {
   }
 
   if (!impl_->config.aux_basis.empty()) {
+    // Role-tagged SCF auxiliary handles are valid on CUDA DF for Hartree-Fock
+    // and named-KS methods (which populate ks_options); enum DFT methods without
+    // ks_options use a standard auxiliary system handle.
+    const bool is_hf = (impl_->resolved.carrier == GENERATIVEQC_METHOD_RHF ||
+                        impl_->resolved.carrier == GENERATIVEQC_METHOD_UHF);
     const bool use_cuda_aux_role =
         impl_->config.backend == BackendKind::Cuda &&
         (impl_->config.df_mode == DensityFittingKind::Cuda ||
-         impl_->config.df_mode == DensityFittingKind::Auto);
+         impl_->config.df_mode == DensityFittingKind::Auto) &&
+        (is_hf || impl_->resolved.is_named_ks);
     if (impl_->custom_aux_basis.has_value()) {
       generativeqc_system_descriptor asdesc{};
       asdesc.struct_size = sizeof(asdesc);

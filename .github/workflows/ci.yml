@@ -97,8 +97,11 @@ jobs:
             --backend cpu
 
       - name: Run LAMMPS extended qualification suite
+        env:
+          OMPI_ALLOW_RUN_AS_ROOT: "1"
+          OMPI_ALLOW_RUN_AS_ROOT_CONFIRM: "1"
+          OMPI_MCA_rmaps_base_oversubscribe: "1"
         run: |
-          OMPI_ALLOW_RUN_AS_ROOT=1 OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1 \
           python3 tests/test_lammps_gqc_extended.py \
             --lmp "${{ github.workspace }}/build-lammps/lmp" \
             --plugin "${{ github.workspace }}/build/gqcplugin.so" \
