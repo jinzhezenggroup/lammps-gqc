@@ -63,7 +63,7 @@ std::string to_lower_copy(std::string s)
 
 FixQMMMGQC::FixQMMMGQC(LAMMPS *lmp, int narg, char **arg) :
     Fix(lmp, narg, arg), method_name_("pbe"), basis_name_("def2-svp"), aux_basis_name_(),
-    df_mode_name_("none"), precision_name_("fp64"), repr_name_("spherical"), backend_name_("cpu"),
+    df_mode_name_("none"), precision_name_("fp64"), guess_name_("core"), repr_name_("spherical"), backend_name_("cpu"),
     device_id_(0), qm_charge_(0), qm_multiplicity_(1), maxiter_(128), energy_tol_(1.0e-9),
     density_tol_(1.0e-8), df_memory_mb_(0), dispersion_budget_mb_(256), cutoff_(-1.0), periodic_mode_(-1), periodic_active_(false), image_alpha_(-1.0),
     image_kmax_({8, 8, 8}), image_ksqmax_(64), link_auto_enabled_(false), link_use_scale_(false),
@@ -110,6 +110,10 @@ FixQMMMGQC::FixQMMMGQC(LAMMPS *lmp, int narg, char **arg) :
     } else if (std::strcmp(arg[iarg], "precision") == 0) {
       if (iarg + 1 >= narg) utils::missing_cmd_args(FLERR, "fix qmmm/gqc precision", error);
       precision_name_ = to_lower_copy(arg[iarg + 1]);
+      iarg += 2;
+    } else if (std::strcmp(arg[iarg], "guess") == 0) {
+      if (iarg + 1 >= narg) utils::missing_cmd_args(FLERR, "fix qmmm/gqc guess", error);
+      guess_name_ = to_lower_copy(arg[iarg + 1]);
       iarg += 2;
     } else if (std::strcmp(arg[iarg], "df_memory_mb") == 0) {
       if (iarg + 1 >= narg) utils::missing_cmd_args(FLERR, "fix qmmm/gqc df_memory_mb", error);
@@ -241,6 +245,8 @@ FixQMMMGQC::FixQMMMGQC(LAMMPS *lmp, int narg, char **arg) :
                df_mode_name_);
   if (precision_name_ != "fp64" && precision_name_ != "auto")
     error->all(FLERR, "Invalid precision {} in fix qmmm/gqc (use fp64 or auto)", precision_name_);
+  if (guess_name_ != "core" && guess_name_ != "huckel" && guess_name_ != "minao")
+    error->all(FLERR, "Invalid guess {} in fix qmmm/gqc (use core, huckel, or minao)", guess_name_);
 
   scalar_flag = 1;
   global_freq = 1;
@@ -413,6 +419,12 @@ void FixQMMMGQC::init()
       cfg.df_mode = lammps_gqc::DensityFittingKind::None;
     cfg.precision = (precision_name_ == "auto") ? lammps_gqc::PrecisionKind::Auto
                                                 : lammps_gqc::PrecisionKind::Fp64;
+    if (guess_name_ == "huckel")
+      cfg.initial_guess = lammps_gqc::InitialGuessKind::Huckel;
+    else if (guess_name_ == "minao")
+      cfg.initial_guess = lammps_gqc::InitialGuessKind::Minao;
+    else
+      cfg.initial_guess = lammps_gqc::InitialGuessKind::Core;
     cfg.df_memory_budget_bytes = df_memory_mb_ << 20;
     cfg.dispersion_budget_bytes = dispersion_budget_mb_ << 20;
     cfg.representation = (repr_name_ == "cartesian") ? lammps_gqc::BasisRepr::Cartesian

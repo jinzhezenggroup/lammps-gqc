@@ -300,6 +300,15 @@ QmmmCalculationOutput GqcAdapter::calculate(const QmmmCalculationInput& input) {
   mdesc.precision_mode = (impl_->config.precision == PrecisionKind::Auto)
                              ? GENERATIVEQC_PRECISION_AUTO
                              : GENERATIVEQC_PRECISION_FP64;
+  generativeqc_initial_guess_options igdesc{};
+  if (impl_->config.initial_guess != InitialGuessKind::Core) {
+    igdesc.struct_size = sizeof(igdesc);
+    igdesc.abi_version = GENERATIVEQC_ABI_VERSION;
+    igdesc.kind = (impl_->config.initial_guess == InitialGuessKind::Huckel)
+                      ? GENERATIVEQC_INITIAL_GUESS_HUCKEL
+                      : GENERATIVEQC_INITIAL_GUESS_MINAO;
+    mdesc.initial_guess = &igdesc;
+  }
   if (aux_sys) {
     mdesc.density_fitting_auxiliary_basis = aux_sys;
     mdesc.density_fitting_relative_threshold = impl_->config.df_relative_threshold;

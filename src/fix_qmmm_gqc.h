@@ -82,6 +82,7 @@ class FixQMMMGQC final : public Fix {
   std::string aux_basis_name_;
   std::string df_mode_name_;
   std::string precision_name_;
+  std::string guess_name_;
   std::string repr_name_;
   std::string backend_name_;
   int device_id_;

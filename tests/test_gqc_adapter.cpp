@@ -57,11 +57,12 @@ int test_bse_json_basis(const lammps_gqc::QmmmCalculationInput& in) {
     ofs << kTestBseSto3gJson;
   }
 
-  // Compare custom MolSSI BSE JSON basis against built-in sto-3g.
+  // Compare custom MolSSI BSE JSON basis (with Huckel initial guess) against built-in sto-3g.
   lammps_gqc::AdapterConfig cfg_bse;
   cfg_bse.method = "pbe";
   cfg_bse.basis = tmp_path.string();
   cfg_bse.precision = lammps_gqc::PrecisionKind::Fp64;
+  cfg_bse.initial_guess = lammps_gqc::InitialGuessKind::Huckel;
   cfg_bse.representation = lammps_gqc::BasisRepr::Spherical;
   cfg_bse.backend = lammps_gqc::BackendKind::Cpu;
   cfg_bse.energy_tolerance = 1e-11;

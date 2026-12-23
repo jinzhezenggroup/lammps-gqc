@@ -17,12 +17,15 @@ enum class DensityFittingKind { None, Cpu, Cuda, Auto };
 
 enum class PrecisionKind { Fp64, Auto };
 
+enum class InitialGuessKind { Core, Huckel, Minao };
+
 struct AdapterConfig {
   std::string method{"pbe"};
   std::string basis{"def2-svp"};
   std::string aux_basis{};
   DensityFittingKind df_mode{DensityFittingKind::None};
   PrecisionKind precision{PrecisionKind::Fp64};
+  InitialGuessKind initial_guess{InitialGuessKind::Core};
   BasisRepr representation{BasisRepr::Spherical};
   BackendKind backend{BackendKind::Cpu};
   int device_id{0};
