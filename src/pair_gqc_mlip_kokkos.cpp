@@ -112,106 +112,129 @@ void PairGQCMLIPKokkos<DeviceType>::unpack_reverse_comm(int n, int* list_idx, do
 template <class DeviceType>
 void PairGQCMLIPKokkos<DeviceType>::compute(int eflag, int vflag) {
   ev_init(eflag, vflag);
-  if (vflag_atom) {
-    error->all(FLERR, "pair_style gqc/mlip/kk does not support 6-component per-atom virial");
+  if (vflag_atom || cvflag_atom) {
+    error->all(FLERR, "pair_style gqc/mlip/kk does not support per-atom virial or centroid stress");
+  }
+  if (eflag_atom && !(model_info_->capabilities & GQC_MLIP_CUDA_CAP_ATOM_ENERGY)) {
+    error->all(FLERR, "pair_style gqc/mlip/kk: compiled model does not export per-atom energy");
   }
 
   const int nlocal = atom->nlocal;
   const int nall = atom->nlocal + atom->nghost;
-  if (nlocal <= 0) return;
-
-  atomKK->sync(execution_space, X_MASK | TYPE_MASK | F_MASK | TAG_MASK);
-  auto x = atomKK->k_x.template view<DeviceType>();
-  auto f = atomKK->k_f.template view<DeviceType>();
-  auto type = atomKK->k_type.template view<DeviceType>();
-  auto tag = atomKK->k_tag.template view<DeviceType>();
-
-  const int32_t* d_map_ptr = nullptr;
-  const void* d_tag_ptr = nullptr;
-  int32_t map_tag_max = 0;
-  if (!multi_rank_ && atom->map_style == Atom::MAP_ARRAY) {
-    atomKK->k_map_array.sync_device();
-    auto map_arr = atomKK->k_map_array.template view<DeviceType>();
-    d_map_ptr = map_arr.data();
-    d_tag_ptr = static_cast<const void*>(tag.data());
-    map_tag_max = static_cast<int32_t>(map_arr.extent(0)) - 1;
-  }
-
-  auto* k_list = static_cast<NeighListKokkos<DeviceType>*>(list);
-  constexpr bool is_layout_left =
-      std::is_same<typename decltype(k_list->d_neighbors)::array_layout, Kokkos::LayoutLeft>::value;
-  const int32_t neigh_stride = is_layout_left
-                                   ? static_cast<int32_t>(k_list->d_neighbors.stride(1))
-                                   : static_cast<int32_t>(k_list->d_neighbors.stride(0));
-
-  double* d_eatom_ptr = nullptr;
-  if (eflag_atom) {
-    if (static_cast<int>(d_atom_energy_.extent(0)) < nlocal) {
-      d_atom_energy_ = Kokkos::View<double*, DeviceType>("gqc/mlip:eatom", nlocal);
-    }
-    d_eatom_ptr = d_atom_energy_.data();
-  }
-
-  gqc_mlip_cuda_nlist_view_t nv{};
-  nv.nlocal = nlocal;
-  nv.nall = nall;
-  nv.inum = k_list->inum;
-  nv.d_ilist = k_list->d_ilist.data();
-  nv.d_numneigh = k_list->d_numneigh.data();
-  nv.d_neighbors = k_list->d_neighbors.data();
-  nv.d_row_ptr = nullptr;
-  nv.neigh_stride = neigh_stride;
-  nv.neigh_layout = is_layout_left ? GQC_MLIP_NLIST_LAYOUT_COL_MAJOR : GQC_MLIP_NLIST_LAYOUT_ROW_MAJOR;
-  nv.neigh_mask = NEIGHMASK;
-  nv.d_x = x.data();
-  nv.x_is_f32 = 0;
-  nv.d_type = type.data();
-  nv.d_type_remap = d_type_remap_.data();
-  nv.type_remap_len = static_cast<int32_t>(lmp_type_to_model_.size());
-  nv.d_tag = d_tag_ptr;
-  nv.d_map_array = d_map_ptr;
-  nv.tag_size = static_cast<int32_t>(sizeof(tagint));
-  nv.map_tag_max = map_tag_max;
-  nv.coord_to_angstrom = coord_to_angstrom_;
-  nv.energy_from_ev = energy_from_ev_;
-  nv.force_from_ev_ang = force_from_ev_ang_;
-  nv.virial_from_ev = virial_from_ev_;
-  nv.ago = neighbor->ago;
-  nv.compute_energy = (eflag_global || eflag_atom) ? 1 : 0;
-  nv.compute_virial = vflag_global ? 1 : 0;
-  nv.newton_pair = force->newton_pair;
-
   double etotal = 0.0;
   double vir6[6] = {};
-  void* cuda_stream = get_cuda_stream(typename DeviceType::execution_space());
-  const int32_t rc = eval_device_fn_(
-      model_handle_,
-      &nv,
-      f.data(),
-      d_eatom_ptr,
-      eflag_global ? &etotal : nullptr,
-      vflag_global ? vir6 : nullptr,
-      cuda_stream);
-  if (rc != 0) {
-    const char* diag = last_error_fn_ ? last_error_fn_(model_handle_) : "unknown error";
-    error->one(FLERR, (std::string("pair_style gqc/mlip/kk eval_device failed: ") + (diag ? diag : "")).c_str());
+
+  if (nlocal > 0) {
+    atomKK->sync(execution_space, X_MASK | TYPE_MASK | F_MASK | TAG_MASK);
+    auto x = atomKK->k_x.template view<DeviceType>();
+    auto f = atomKK->k_f.template view<DeviceType>();
+    auto type = atomKK->k_type.template view<DeviceType>();
+    auto tag = atomKK->k_tag.template view<DeviceType>();
+
+    static_assert(
+        std::is_same<typename decltype(x)::array_layout, Kokkos::LayoutRight>::value,
+        "PairGQCMLIPKokkos requires LayoutRight for atom coordinates (k_x)");
+    static_assert(
+        std::is_same<typename decltype(f)::array_layout, Kokkos::LayoutRight>::value,
+        "PairGQCMLIPKokkos requires LayoutRight for atom forces (k_f)");
+    static_assert(
+        std::is_same<typename decltype(x)::non_const_value_type, double>::value ||
+            std::is_same<typename decltype(x)::non_const_value_type, float>::value,
+        "PairGQCMLIPKokkos requires double or float coordinate storage");
+    static_assert(
+        std::is_same<typename decltype(f)::non_const_value_type, double>::value,
+        "PairGQCMLIPKokkos requires double force storage");
+
+    const int32_t* d_map_ptr = nullptr;
+    const void* d_tag_ptr = nullptr;
+    int32_t map_tag_max = 0;
+    if (!multi_rank_ && atom->map_style == Atom::MAP_ARRAY) {
+      atomKK->k_map_array.sync_device();
+      auto map_arr = atomKK->k_map_array.template view<DeviceType>();
+      d_map_ptr = map_arr.data();
+      d_tag_ptr = static_cast<const void*>(tag.data());
+      map_tag_max = static_cast<int32_t>(map_arr.extent(0)) - 1;
+    }
+
+    auto* k_list = static_cast<NeighListKokkos<DeviceType>*>(list);
+    constexpr bool is_layout_left =
+        std::is_same<typename decltype(k_list->d_neighbors)::array_layout, Kokkos::LayoutLeft>::value;
+    const int32_t neigh_stride = is_layout_left
+                                     ? static_cast<int32_t>(k_list->d_neighbors.stride(1))
+                                     : static_cast<int32_t>(k_list->d_neighbors.stride(0));
+
+    double* d_eatom_ptr = nullptr;
+    if (eflag_atom) {
+      if (static_cast<int>(d_atom_energy_.extent(0)) < nlocal) {
+        d_atom_energy_ = Kokkos::View<double*, DeviceType>("gqc/mlip:eatom", nlocal);
+      }
+      d_eatom_ptr = d_atom_energy_.data();
+    }
+
+    gqc_mlip_cuda_nlist_view_t nv{};
+    nv.nlocal = nlocal;
+    nv.nall = nall;
+    nv.inum = k_list->inum;
+    nv.d_ilist = k_list->d_ilist.data();
+    nv.d_numneigh = k_list->d_numneigh.data();
+    nv.d_neighbors = k_list->d_neighbors.data();
+    nv.d_row_ptr = nullptr;
+    nv.neigh_stride = neigh_stride;
+    nv.neigh_layout = is_layout_left ? GQC_MLIP_NLIST_LAYOUT_COL_MAJOR : GQC_MLIP_NLIST_LAYOUT_ROW_MAJOR;
+    nv.neigh_mask = NEIGHMASK;
+    nv.d_x = x.data();
+    nv.x_is_f32 = std::is_same<typename decltype(x)::non_const_value_type, float>::value ? 1 : 0;
+    nv.d_type = type.data();
+    nv.d_type_remap = d_type_remap_.data();
+    nv.type_remap_len = static_cast<int32_t>(lmp_type_to_model_.size());
+    nv.d_tag = d_tag_ptr;
+    nv.d_map_array = d_map_ptr;
+    nv.tag_size = static_cast<int32_t>(sizeof(tagint));
+    nv.map_tag_max = map_tag_max;
+    nv.coord_to_angstrom = coord_to_angstrom_;
+    nv.energy_from_ev = energy_from_ev_;
+    nv.force_from_ev_ang = force_from_ev_ang_;
+    nv.virial_from_ev = virial_from_ev_;
+    nv.ago = neighbor->ago;
+    nv.compute_energy = (eflag_global || eflag_atom) ? 1 : 0;
+    nv.compute_virial = vflag_global ? 1 : 0;
+    nv.newton_pair = force->newton_pair;
+
+    void* cuda_stream = get_cuda_stream(typename DeviceType::execution_space());
+    const int32_t rc = eval_device_fn_(
+        model_handle_,
+        &nv,
+        f.data(),
+        d_eatom_ptr,
+        eflag_global ? &etotal : nullptr,
+        vflag_global ? vir6 : nullptr,
+        cuda_stream);
+    if (rc != 0) {
+      const char* diag = last_error_fn_ ? last_error_fn_(model_handle_) : "unknown error";
+      error->one(FLERR, (std::string("pair_style gqc/mlip/kk eval_device failed: ") + (diag ? diag : "")).c_str());
+    }
+
+    atomKK->modified(execution_space, F_MASK);
+    if (eflag_atom && eatom != nullptr) {
+      cudaMemcpyAsync(eatom, d_atom_energy_.data(), static_cast<size_t>(nlocal) * sizeof(double),
+                      cudaMemcpyDeviceToHost, reinterpret_cast<cudaStream_t>(cuda_stream));
+      cudaStreamSynchronize(reinterpret_cast<cudaStream_t>(cuda_stream));
+    }
   }
 
-  atomKK->modified(execution_space, F_MASK);
-  if (eflag_atom && eatom != nullptr) {
-    cudaMemcpyAsync(eatom, d_atom_energy_.data(), static_cast<size_t>(nlocal) * sizeof(double),
-                    cudaMemcpyDeviceToHost, reinterpret_cast<cudaStream_t>(cuda_stream));
-    cudaStreamSynchronize(reinterpret_cast<cudaStream_t>(cuda_stream));
-  }
-
-  if (multi_rank_) {
+  // On multi-rank runs with `newton off`, LAMMPS skips automatic reverse_comm after pair->compute;
+  // invoke reverse_comm collectively across all ranks (including nlocal == 0). Under `newton on`,
+  // VerletKokkos performs reverse_comm automatically once, so do not double-count ghost forces.
+  if (multi_rank_ && !force->newton_pair) {
     comm->reverse_comm(this);
   }
-  if (eflag_global) {
-    eng_vdwl += etotal;
-  }
-  if (vflag_global) {
-    for (int i = 0; i < 6; ++i) virial[i] += vir6[i];
+  if (nlocal > 0) {
+    if (eflag_global) {
+      eng_vdwl += etotal;
+    }
+    if (vflag_global) {
+      for (int i = 0; i < 6; ++i) virial[i] += vir6[i];
+    }
   }
 }
 

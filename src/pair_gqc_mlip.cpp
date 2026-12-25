@@ -30,7 +30,7 @@ PairGQCMLIP::PairGQCMLIP(LAMMPS* lmp) : Pair(lmp) {
   one_coeff = 1;
   manybody_flag = 1;
   no_virial_fdotr_compute = 1;
-  centroidstressflag = CENTROID_AVAIL;
+  centroidstressflag = CENTROID_NOTAVAIL;
   comm_reverse = 3;
   comm_reverse_off = 3;
 }
@@ -156,8 +156,7 @@ void PairGQCMLIP::coeff(int narg, char** arg) {
     for (int t = 1; t <= ntypes; ++t) {
       const std::string sym(arg[1 + t]);
       if (sym == "NULL") {
-        lmp_type_to_model_[t] = -1;
-        continue;
+        error->all(FLERR, "pair_style gqc/mlip does not support NULL species mappings");
       }
       int found = -1;
       for (int a = 0; a < model_info_->n_types; ++a) {
@@ -192,61 +191,68 @@ double PairGQCMLIP::init_one(int /*i*/, int /*j*/) {
 
 void PairGQCMLIP::compute(int eflag, int vflag) {
   ev_init(eflag, vflag);
-  if (vflag_atom) {
-    error->all(FLERR, "pair_style gqc/mlip does not support 6-component per-atom virial");
+  if (vflag_atom || cvflag_atom) {
+    error->all(FLERR, "pair_style gqc/mlip does not support per-atom virial or centroid stress");
+  }
+  if (eflag_atom && !(model_info_->capabilities & GQC_MLIP_CUDA_CAP_ATOM_ENERGY)) {
+    error->all(FLERR, "pair_style gqc/mlip: compiled model does not export per-atom energy");
   }
 
   const int nlocal = atom->nlocal;
   const int nall = atom->nlocal + atom->nghost;
-  if (nlocal <= 0) return;
-
-  // Map 1-based LAMMPS atom types -> 0-based model type indices.
-  std::vector<int32_t> mapped_types(static_cast<size_t>(nall), 0);
-  const int* raw_type = atom->type;
-  const int ntypes = atom->ntypes;
-  for (int i = 0; i < nall; ++i) {
-    const int t = raw_type[i];
-    const int32_t m = (t >= 1 && t <= ntypes) ? lmp_type_to_model_[t] : -1;
-    mapped_types[static_cast<size_t>(i)] = (m >= 0) ? m : 0;
-  }
-
   double etotal = 0.0;
   double vir6[6] = {};
-  gqc_mlip_cuda_host_view_t hv{};
-  hv.nlocal = nlocal;
-  hv.nall = nall;
-  hv.inum = list->inum;
-  hv.ilist = list->ilist;
-  hv.numneigh = list->numneigh;
-  hv.firstneigh = list->firstneigh;
-  hv.neigh_mask = NEIGHMASK;
-  hv.x = &atom->x[0][0];
-  hv.type = mapped_types.data();
-  hv.ghost_owner = nullptr;
-  hv.coord_to_angstrom = coord_to_angstrom_;
-  hv.energy_from_ev = energy_from_ev_;
-  hv.force_from_ev_ang = force_from_ev_ang_;
-  hv.virial_from_ev = virial_from_ev_;
-  hv.compute_energy = (eflag_global || eflag_atom) ? 1 : 0;
-  hv.compute_virial = vflag_global ? 1 : 0;
-  hv.newton_pair = force->newton_pair;
 
-  const int32_t rc = eval_host_fn_(
-      model_handle_, &hv, &atom->f[0][0], eflag_atom ? eatom : nullptr, &etotal, vir6);
-  if (rc != 0) {
-    const char* diag = last_error_fn_ ? last_error_fn_(model_handle_) : "unknown error";
-    error->one(FLERR, (std::string("pair_style gqc/mlip eval_host failed: ") + (diag ? diag : "")).c_str());
+  if (nlocal > 0) {
+    // Map 1-based LAMMPS atom types -> 0-based model type indices.
+    std::vector<int32_t> mapped_types(static_cast<size_t>(nall), 0);
+    const int* raw_type = atom->type;
+    const int ntypes = atom->ntypes;
+    for (int i = 0; i < nall; ++i) {
+      const int t = raw_type[i];
+      const int32_t m = (t >= 1 && t <= ntypes) ? lmp_type_to_model_[t] : -1;
+      mapped_types[static_cast<size_t>(i)] = (m >= 0) ? m : 0;
+    }
+
+    gqc_mlip_cuda_host_view_t hv{};
+    hv.nlocal = nlocal;
+    hv.nall = nall;
+    hv.inum = list->inum;
+    hv.ilist = list->ilist;
+    hv.numneigh = list->numneigh;
+    hv.firstneigh = list->firstneigh;
+    hv.neigh_mask = NEIGHMASK;
+    hv.x = &atom->x[0][0];
+    hv.type = mapped_types.data();
+    hv.ghost_owner = nullptr;
+    hv.coord_to_angstrom = coord_to_angstrom_;
+    hv.energy_from_ev = energy_from_ev_;
+    hv.force_from_ev_ang = force_from_ev_ang_;
+    hv.virial_from_ev = virial_from_ev_;
+    hv.compute_energy = (eflag_global || eflag_atom) ? 1 : 0;
+    hv.compute_virial = vflag_global ? 1 : 0;
+    hv.newton_pair = force->newton_pair;
+
+    const int32_t rc = eval_host_fn_(
+        model_handle_, &hv, &atom->f[0][0], eflag_atom ? eatom : nullptr, &etotal, vir6);
+    if (rc != 0) {
+      const char* diag = last_error_fn_ ? last_error_fn_(model_handle_) : "unknown error";
+      error->one(FLERR, (std::string("pair_style gqc/mlip eval_host failed: ") + (diag ? diag : "")).c_str());
+    }
   }
 
   // Under `newton off`, LAMMPS skips automatic reverse communication after pair->compute;
-  // fold ghost source forces back onto their owning atoms explicitly.
+  // fold ghost source forces back onto their owning atoms collectively across all ranks
+  // (including ranks with nlocal == 0 to avoid MPI deadlock).
   if (!force->newton_pair) {
     comm->reverse_comm(this);
   }
 
-  if (eflag_global) eng_vdwl += etotal;
-  if (vflag_global) {
-    for (int i = 0; i < 6; ++i) virial[i] += vir6[i];
+  if (nlocal > 0) {
+    if (eflag_global) eng_vdwl += etotal;
+    if (vflag_global) {
+      for (int i = 0; i < 6; ++i) virial[i] += vir6[i];
+    }
   }
 }
 
