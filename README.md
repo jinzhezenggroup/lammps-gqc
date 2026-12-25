@@ -16,6 +16,7 @@ Standalone LAMMPS dynamic plugin coupling **LAMMPS** with **GenerativeQC** for e
   - CPU and CUDA GenerativeQC backends, with optional density-fitting auxiliary basis (`aux <basis> df <none|cpu|cuda|auto>`), MPI multi-rank decomposition, energy minimization, and trajectory `rerun`
 - `kspace_style pppm/gqc` and `pppm/tip4p/gqc`: PPPM KSpace styles with source/sensor group potential projection and virtual link-atom charge/field coupling.
 - `command gqc/info`: Reports GenerativeQC C ABI status and built-in basis catalog metadata.
+- `pair_style gqc/mlip` and `pair_style gqc/mlip/kk`: Model-agnostic, zero-LibTorch **GenerativeQC MLIP** pair style consuming GenerativeQC's public `<generativeqc/c_api/mlip_cuda.h>` C ABI via `dlopen`. Runs any MLIP compiled through GenerativeQC's Array API → TensorIR → Native Dynamic CUDA pipeline (e.g. `DPA4C`, `DPA4`) on both host (`gqc/mlip`) and GPU-resident Kokkos CUDA (`gqc/mlip/kk`, with 4-bucket radial-binned GPU CSR construction and whole-step CUDA Graph replay). Supports `units metal` and `units real`, periodic ghost-to-local folding (`atom_modify map array`), and arbitrary element subsets.
 
 ## Build
 
@@ -33,6 +34,69 @@ ctest --test-dir build --output-on-failure
 ```
 
 The resulting `build/gqcplugin.so` uses an ELF version script (`cmake/gqcplugin.map`) so only `lammpsplugin_init` is exported.
+
+### Building with `pair_style gqc/mlip/kk` (Kokkos CUDA)
+
+`pair_style gqc/mlip` and `pair_style gqc/mlip/kk` can be built alongside QM/MM or standalone (`-DLMP_GQC_ENABLE_QMMM=OFF`) against an ABI-matching LAMMPS source tree, Kokkos CUDA installation, and GenerativeQC's public `include/` directory (`generativeqc/c_api/mlip_cuda.h`):
+
+```bash
+cmake -S . -B build-mlip-kk \
+  -DLAMMPS_SOURCE_DIR=/path/to/lammps/src \
+  -DGENERATIVEQC_INCLUDE_DIR=/path/to/generativeqc/include \
+  -DLMP_GQC_ENABLE_QMMM=OFF \
+  -DLMP_GQC_ENABLE_MLIP=ON \
+  -DLMP_GQC_ENABLE_KOKKOS=ON \
+  -DKokkos_DIR=/path/to/kokkos/lib/cmake/Kokkos \
+  -DCMAKE_CXX_COMPILER=/path/to/c++
+cmake --build build-mlip-kk
+```
+
+### Compiling a Pretrained MLIP via GenerativeQC (Array API → TensorIR → CUDA)
+
+Compile a DeePMD-kit DPA4C `.pt` checkpoint directly inside GenerativeQC into a standalone zero-LibTorch `<model_id>.so` + `<model_id>.weights.bin` pair:
+
+```bash
+python3 -m generativeqc.mlip.cuda_export \
+  --checkpoint DPA4C-Air-OMol25-100M-v20260820.pt \
+  --out-dir aot/ \
+  --model-id dpa4c_air_water_fp16 \
+  --species O H \
+  --precision fp16 \         # fp32 (exact IEEE-754, default), tf32, or fp16
+  --archs 80,86,89,90,120 --include-ptx
+```
+
+Run in LAMMPS with Kokkos CUDA:
+
+```lammps
+units           metal
+boundary        p p p
+atom_style      atomic
+atom_modify     map array
+
+plugin load     /path/to/build-mlip-kk/gqcplugin.so
+read_data       water.data
+neighbor        1.0 bin
+neigh_modify    every 1 delay 0 check yes
+
+pair_style      gqc/mlip /path/to/aot/dpa4c_air_water_fp16.so
+pair_coeff      * * O H
+```
+
+```bash
+lmp -k on g 1 -sf kk -pk kokkos newton off neigh full -in in.lmp
+```
+
+Run the MLIP CUDA physics & ABI qualification suite:
+
+```bash
+python3 tests/test_mlip_cuda.py \
+  --lmp /path/to/lmp \
+  --plugin build-mlip-kk/gqcplugin.so \
+  --model-so aot/dpa4c_air_water_fp32.so \
+  --data water_384.data \
+  --deepmd-plugin /path/to/libdeepmd_lmp.so \
+  --deepmd-pt2 DPA4C-Air-OMol25-100M-v20260820_compressed.pt2
+```
 
 ## End-to-End Qualification
 
