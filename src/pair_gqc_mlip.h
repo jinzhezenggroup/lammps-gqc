@@ -51,6 +51,8 @@ class PairGQCMLIP : public Pair {
 
   // 1-based LAMMPS atom type -> model type index [0..n_types-1] or -1 (NULL).
   std::vector<int32_t> lmp_type_to_model_;
+  // Optional direct GPU cell-list CSR builder in Kokkos backend (bypasses Kokkos full-bin rebuild).
+  bool use_cell_list_ = false;
 };
 
 }  // namespace LAMMPS_NS

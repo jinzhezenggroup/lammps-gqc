@@ -76,13 +76,40 @@ void PairGQCMLIP::allocate() {
 }
 
 void PairGQCMLIP::settings(int narg, char** arg) {
-  if (narg < 1 || narg > 2) {
-    error->all(FLERR, "Illegal pair_style gqc/mlip command: expected <model.so> [model.weights.bin]");
+  if (narg < 1) {
+    error->all(FLERR,
+               "Illegal pair_style gqc/mlip command: expected <model.so> [model.weights.bin] "
+               "[cell_list on|off]");
   }
   unload_model();
 
   model_so_path_ = arg[0];
-  weights_path_ = (narg == 2) ? std::string(arg[1]) : std::string();
+  weights_path_.clear();
+  use_cell_list_ = false;
+
+  int iarg = 1;
+  if (iarg < narg && std::strcmp(arg[iarg], "cell_list") != 0) {
+    weights_path_ = arg[iarg++];
+  }
+  while (iarg < narg) {
+    if (std::strcmp(arg[iarg], "cell_list") == 0) {
+      if (iarg + 1 >= narg) {
+        error->all(FLERR, "Illegal pair_style gqc/mlip command: cell_list expects on|off");
+      }
+      if (std::strcmp(arg[iarg + 1], "on") == 0 || std::strcmp(arg[iarg + 1], "yes") == 0) {
+        use_cell_list_ = true;
+      } else if (std::strcmp(arg[iarg + 1], "off") == 0 || std::strcmp(arg[iarg + 1], "no") == 0) {
+        use_cell_list_ = false;
+      } else {
+        error->all(FLERR, "Illegal pair_style gqc/mlip command: cell_list expects on|off");
+      }
+      iarg += 2;
+    } else {
+      error->all(FLERR,
+                 "Illegal pair_style gqc/mlip command: expected <model.so> [model.weights.bin] "
+                 "[cell_list on|off]");
+    }
+  }
 
   // Resolve unit conversion factors (GenerativeQC MLIP C ABI uses eV and Angstrom).
   const std::string unit_style(update->unit_style ? update->unit_style : "metal");
