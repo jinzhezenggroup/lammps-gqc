@@ -231,8 +231,16 @@ void PairGQCMLIPKokkos<DeviceType>::compute(int eflag, int vflag) {
     if (use_cell_list_) {
       // Prefer one-shot GQC runtime CELL_AUTO (d_x -> 32-bucket radial CSR directly inside .so)
       // when advertised by the model ABI, falling back to local GqcCellListCsrBuilder otherwise.
+#ifdef GQC_MLIP_CUDA_CAP_CELL_AUTO
+      constexpr uint32_t kCapCellAuto = GQC_MLIP_CUDA_CAP_CELL_AUTO;
+#else
       constexpr uint32_t kCapCellAuto = 1u << 6;
+#endif
+#ifdef GQC_MLIP_NLIST_LAYOUT_CELL_AUTO
+      constexpr int32_t kLayoutCellAuto = GQC_MLIP_NLIST_LAYOUT_CELL_AUTO;
+#else
       constexpr int32_t kLayoutCellAuto = 3;
+#endif
       if ((model_info_->capabilities & kCapCellAuto) != 0u) {
         nv.inum = nlocal;
         nv.d_ilist = nullptr;
