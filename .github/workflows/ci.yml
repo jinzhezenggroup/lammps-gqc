@@ -21,14 +21,20 @@ jobs:
       - name: Checkout lammps-gqc
         uses: actions/checkout@v4
 
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
       - name: Install build dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             cmake ninja-build ccache pkg-config lcov \
             libopenmpi-dev openmpi-bin \
-            libopenblas-dev liblapack-dev \
-            python3 python3-numpy
+            libopenblas-dev liblapack-dev
+          python -m pip install --upgrade pip
+          python -m pip install numpy generative-compiler
 
       - name: Checkout GenerativeQC (master)
         uses: actions/checkout@v4
@@ -57,6 +63,7 @@ jobs:
           cmake -S deps/generativeqc -B build-gqc -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DPython3_EXECUTABLE="$(which python3)" \
             -DGENERATIVEQC_ENABLE_CUDA=OFF \
             -DGENERATIVEQC_BUILD_TESTS=OFF \
             -DGENERATIVEQC_BUILD_CLI=OFF \
@@ -117,7 +124,7 @@ jobs:
             --output-file coverage-cpp-cpu.info \
             --include "${{ github.workspace }}/src/*" \
             --exclude '*/CMakeFiles/*' \
-            --ignore-errors mismatch,unused,inconsistent,empty
+            --ignore-errors mismatch,unused,inconsistent,empty,negative
 
       - name: Upload C++ CPU coverage artifact
         uses: actions/upload-artifact@v4
