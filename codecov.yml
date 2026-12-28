@@ -1,0 +1,43 @@
+# Codecov configuration for lammps-gqc.
+# Kokkos CUDA sources (pair_gqc_mlip_kokkos*.cpp/.cu) are not built on
+# GitHub-hosted CPU runners, so status checks start as informational while
+# tracking C++ CPU adapter and plugin coverage across ctest and LAMMPS suites.
+
+codecov:
+  require_ci_to_pass: true
+  notify:
+    wait_for_ci: true
+
+coverage:
+  precision: 2
+  round: down
+  range: "60...95"
+  status:
+    project:
+      default:
+        target: auto
+        threshold: 1%
+        informational: true
+    patch:
+      default:
+        target: 80%
+        threshold: 5%
+        informational: true
+
+flags:
+  cpp-cpu:
+    paths:
+      - src/
+    carryforward: true
+
+ignore:
+  - "tests/**"
+  - "examples/**"
+  - "deps/**"
+
+comment:
+  layout: "reach,diff,flags,files"
+  behavior: default
+  require_changes: false
+  require_base: false
+  require_head: true
