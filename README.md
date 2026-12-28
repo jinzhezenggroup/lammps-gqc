@@ -1,5 +1,8 @@
 # lammps-gqc
 
+[![CI](https://github.com/jinzhezenggroup/lammps-gqc/actions/workflows/ci.yml/badge.svg)](https://github.com/jinzhezenggroup/lammps-gqc/actions/workflows/ci.yml)
+[![Codecov](https://codecov.io/gh/jinzhezenggroup/lammps-gqc/graph/badge.svg)](https://codecov.io/gh/jinzhezenggroup/lammps-gqc)
+
 Standalone LAMMPS dynamic plugin coupling **LAMMPS** with **GenerativeQC** for electrostatic-embedding QM/MM molecular dynamics, geometry optimization, and trajectory `rerun` energy/force evaluation.
 
 ## Provided LAMMPS Styles

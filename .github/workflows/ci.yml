@@ -21,14 +21,20 @@ jobs:
       - name: Checkout lammps-gqc
         uses: actions/checkout@v4
 
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
       - name: Install build dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            cmake ninja-build ccache pkg-config \
+            cmake ninja-build ccache pkg-config lcov \
             libopenmpi-dev openmpi-bin \
-            libopenblas-dev liblapack-dev \
-            python3 python3-numpy
+            libopenblas-dev liblapack-dev
+          python -m pip install --upgrade pip
+          python -m pip install numpy generative-compiler
 
       - name: Checkout GenerativeQC (master)
         uses: actions/checkout@v4
@@ -57,6 +63,7 @@ jobs:
           cmake -S deps/generativeqc -B build-gqc -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DPython3_EXECUTABLE="$(which python3)" \
             -DGENERATIVEQC_ENABLE_CUDA=OFF \
             -DGENERATIVEQC_BUILD_TESTS=OFF \
             -DGENERATIVEQC_BUILD_CLI=OFF \
@@ -75,11 +82,15 @@ jobs:
             -DFFT=KISS
           cmake --build build-lammps --target lmp
 
-      - name: Build lammps-gqc
+      - name: Build lammps-gqc (with C++ coverage instrumentation)
         run: |
           cmake -S . -B build -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_FLAGS="-fprofile-arcs -ftest-coverage -fprofile-update=single" \
+            -DCMAKE_SHARED_LINKER_FLAGS="--coverage" \
+            -DCMAKE_MODULE_LINKER_FLAGS="--coverage" \
+            -DCMAKE_EXE_LINKER_FLAGS="--coverage" \
             -DLAMMPS_SOURCE_DIR="${{ github.workspace }}/deps/lammps/src" \
             -DGENERATIVEQC_INCLUDE_DIR="${{ github.workspace }}/deps/generativeqc/include" \
             -DGENERATIVEQC_LIBRARY="${{ github.workspace }}/build-gqc/libgenerativeqc.so"
@@ -106,3 +117,57 @@ jobs:
             --lmp "${{ github.workspace }}/build-lammps/lmp" \
             --plugin "${{ github.workspace }}/build/gqcplugin.so" \
             --backend cpu
+
+      - name: Collect C++ CPU coverage (lcov)
+        run: |
+          lcov --capture --directory build \
+            --output-file coverage-cpp-cpu.info \
+            --include "${{ github.workspace }}/src/*" \
+            --exclude '*/CMakeFiles/*' \
+            --ignore-errors mismatch,unused,inconsistent,empty,negative
+
+      - name: Upload C++ CPU coverage artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-cpp-cpu
+          path: coverage-cpp-cpu.info
+          if-no-files-found: error
+          retention-days: 7
+
+  upload-coverage:
+    name: Upload coverage to Codecov
+    runs-on: ubuntu-24.04
+    needs: [cpu-qualification]
+    if: ${{ !cancelled() && needs.cpu-qualification.result == 'success' }}
+    # Coverage upload is observability rather than a correctness gate; keep OIDC
+    # isolated from jobs that build or execute pull-request code.
+    continue-on-error: true
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Download C++ CPU coverage
+        id: download_cpp_cpu
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: coverage-cpp-cpu
+          path: coverage/cpp-cpu
+
+      - name: Upload C++ CPU coverage to Codecov
+        if: ${{ !cancelled() && steps.download_cpp_cpu.outcome == 'success' }}
+        continue-on-error: true
+        uses: codecov/codecov-action@fb8b3582c8e4def4969c97caa2f19720cb33a72f # v7.0.0
+        with:
+          files: coverage/cpp-cpu/coverage-cpp-cpu.info
+          flags: cpp-cpu
+          name: lammps-gqc-cpp-cpu
+          disable_search: true
+          fail_ci_if_error: false
+          use_oidc: true
+          version: v11.3.1
